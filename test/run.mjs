@@ -1141,4 +1141,115 @@ for (const [file, want] of cases) {
     console.log(`${ok ? "ok  " : "FAIL"} renumbering: ${name}${ok ? "" : ": " + plain.stderr.slice(0, 200) + read.stderr.slice(0, 300)}`);
   }
 }
+// cbom.mjs: observations -> CycloneDX 1.6 CBOM, every asset with its quantum
+// level and where it was found; declared kept apart from observed.
+{
+  const { writeFileSync, readFileSync, mkdirSync } = await import("node:fs");
+  mkdirSync(".schema-cache", { recursive: true });
+  const fx = "test/fixtures/cbom/observations.json";
+  const gen = (...a) => spawnSync(process.execPath, ["cbom.mjs", ...a], { encoding: "utf8" });
+  const a = gen(fx);
+  const same = a.status === 0 && a.stdout === gen(fx).stdout;
+  writeFileSync(".schema-cache/test-cbom.json", a.stdout);
+  const v = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/test-cbom.json"], { encoding: "utf8" });
+  const bom = a.status === 0 ? JSON.parse(a.stdout) : { components: [] };
+  const by = Object.fromEntries(bom.components.map((c) => [c["bom-ref"], c]));
+  const q = (name) => (by[`crypto/algorithm/${name}`] ?? by[`crypto/declared/algorithm/${name}`])?.cryptoProperties.algorithmProperties.nistQuantumSecurityLevel;
+  const prop = (ref, name) => by[ref]?.properties?.find((p) => p.name === `grundschutz-worksheets:${name}`)?.value;
+  // An input with one algorithm the table does not know.
+  const input = JSON.parse(readFileSync(fx, "utf8"));
+  writeFileSync(".schema-cache/cbom-unknown.json", JSON.stringify({ ...input, assets: [...input.assets,
+    { id: "x", type: "algorithm", evidence: "observed", location: "here", algorithm: { name: "GOST" } }] }));
+  const unknown = gen(".schema-cache/cbom-unknown.json");
+  writeFileSync(".schema-cache/cbom-twice.json", JSON.stringify({ ...input, assets: [...input.assets, input.assets[0]] }));
+  const twice = gen(".schema-cache/cbom-twice.json");
+  writeFileSync(".schema-cache/cbom-noevidence.json", JSON.stringify({ ...input, assets: [{ ...input.assets[2], evidence: "assumed" }] }));
+  const noev = gen(".schema-cache/cbom-noevidence.json");
+  // A CBOM that breaks the schema is refused by validate.mjs.
+  const broken = JSON.parse(a.stdout || "{}");
+  if (broken.components) broken.components[0].cryptoProperties.assetType = "magic";
+  writeFileSync(".schema-cache/test-cbom-broken.json", JSON.stringify(broken));
+  const vb = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/test-cbom-broken.json"], { encoding: "utf8" });
+  writeFileSync(".schema-cache/test-cbom-17.json", JSON.stringify({ ...broken, specVersion: "1.7" }));
+  const v17 = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/test-cbom-17.json"], { encoding: "utf8" });
+  const { cipherSuite, algorithm } = await import("../cbom.mjs");
+  const suite = (s) => cipherSuite(s).map((x) => algorithm(x).name);
+  for (const [name, ok] of [
+    ["deterministic, and validates against the CycloneDX 1.6 schema", same && v.status === 0],
+    ["a schema violation fails validation", vb.status === 1],
+    ["a CycloneDX version without a pinned schema is a setup error", v17.status === 2],
+    ["levels: RSA-2048 0, X25519MLKEM768 3, AES-256-GCM 5, ML-KEM-1024 5, SHA-384 4, ML-DSA-65 3",
+      q("RSA-2048") === 0 && q("X25519MLKEM768") === 3 && q("AES-256-GCM") === 5 && q("ML-KEM-1024") === 5
+      && q("SHA-384") === 4 && q("ML-DSA-65") === 3],
+    ["classical levels follow SP 800-57: RSA-2048 112, ECDSA P-384 192",
+      by["crypto/algorithm/RSA-2048"]?.cryptoProperties.algorithmProperties.classicalSecurityLevel === 112
+      && by["crypto/algorithm/ECDSA-P384"]?.cryptoProperties.algorithmProperties.classicalSecurityLevel === 192],
+    ["every algorithm has a level, every other asset the lowest of its algorithms",
+      bom.components.every((c) => c.cryptoProperties.assetType === "algorithm"
+        ? Number.isInteger(c.cryptoProperties.algorithmProperties.nistQuantumSecurityLevel)
+        : c.properties.some((p) => p.name === "grundschutz-worksheets:nistQuantumSecurityLevel"))
+      && prop("crypto/protocol/tls/www.example.org", "nistQuantumSecurityLevel") === "3"
+      && prop("crypto/certificate/cert/legacy.example.org", "nistQuantumSecurityLevel") === "0"],
+    ["every asset says where it was found",
+      bom.components.every((c) => c.evidence?.occurrences?.length && c.evidence.occurrences.every((o) => o.location))
+      && by["crypto/certificate/cert/legacy.example.org"]?.evidence.occurrences[0].location === "ftps://legacy.example.org:21"],
+    ["declared stays declared: an algorithm both observed and declared is two components, never merged",
+      prop("crypto/declared/algorithm/Ed25519", "evidence") === "declared" && !by["crypto/algorithm/Ed25519"]
+      && prop("crypto/algorithm/ECDSA-P384", "evidence") === "observed" && prop("crypto/declared/algorithm/ECDSA-P384", "evidence") === "declared"
+      && by["crypto/algorithm/ECDSA-P384"].evidence.occurrences.every((o) => !o.location.startsWith("config/"))
+      && by["crypto/declared/algorithm/ECDSA-P384"].evidence.occurrences.every((o) => o.location === "config/cosign.yaml")],
+    ["a certificate references its public key and signature algorithm",
+      by["crypto/certificate/cert/legacy.example.org"]?.cryptoProperties.certificateProperties.subjectPublicKeyRef === "crypto/key/cert/legacy.example.org#public-key"
+      && by["crypto/key/cert/legacy.example.org#public-key"]?.cryptoProperties.relatedCryptoMaterialProperties.algorithmRef === "crypto/algorithm/RSA-2048"
+      && by["crypto/certificate/cert/legacy.example.org"]?.cryptoProperties.certificateProperties.signatureAlgorithmRef === "crypto/algorithm/RSA-SHA256"],
+    ["a protocol names its suites' algorithms and its group",
+      JSON.stringify(by["crypto/protocol/tls/www.example.org"]?.cryptoProperties.protocolProperties) ===
+        JSON.stringify({ type: "tls", version: "1.3", cipherSuites: [{ name: "TLS_AES_256_GCM_SHA384", algorithms: ["crypto/algorithm/AES-256-GCM", "crypto/algorithm/SHA-384"] }],
+          cryptoRefArray: ["crypto/algorithm/X25519MLKEM768", "crypto/certificate/cert/www.example.org"] })],
+    ["properties of an asset pass through", prop("crypto/key/kms/1234abcd", "evidence") === "observed"
+      && by["crypto/key/kms/1234abcd"]?.properties.some((p) => p.name === "example:rotation")],
+    ["cipher suites: RSA key transport and SHA-1 are named, OpenSSL and IANA alike",
+      JSON.stringify(suite("AES128-SHA")) === JSON.stringify(["AES-128-CBC", "SHA-1", "RSAES-PKCS1-v1_5"])
+      && JSON.stringify(suite("TLS_RSA_WITH_AES_128_CBC_SHA")) === JSON.stringify(suite("AES128-SHA"))
+      && JSON.stringify(suite("ECDHE-RSA-CHACHA20-POLY1305")) === JSON.stringify(["ChaCha20-Poly1305", "SHA-256", "ECDH", "RSA"])],
+    ["an unknown algorithm is refused, not listed without a level", unknown.status === 1 && /unknown algorithm/.test(unknown.stderr)],
+    ["an asset listed twice is refused", twice.status === 1 && /listed twice/.test(twice.stderr)],
+    ["evidence other than observed or declared is refused", noev.status === 1 && /observed or declared/.test(noev.stderr)],
+  ]) {
+    failed += !ok;
+    console.log(`${ok ? "ok  " : "FAIL"} cbom: ${name}${ok ? "" : ": " + a.stderr + v.stdout + vb.stdout}`);
+  }
+  // --inventory: the assets in the inventory form of ssp.mjs, next to another inventory.
+  const inv = gen(fx, "--inventory");
+  writeFileSync(".schema-cache/ssp-cbom-inventory.json", inv.stdout);
+  writeFileSync(".schema-cache/ssp-dns-inventory.json", JSON.stringify({ source: "Fixture state", items: [
+    { id: "example.org|www.example.org|A", type: "dns-record", description: "A record www.example.org" }] }));
+  const sys = JSON.parse(readFileSync("test/fixtures/ssp/system.json", "utf8"));
+  sys.profile.file = "../test/fixtures/ssp/profile.json";
+  sys.components = ["ssp-component.json"];
+  sys.results = ["ssp-results.json"];
+  sys.reviews = "../test/fixtures/ssp/reviews.json";
+  sys.inventory = ["ssp-dns-inventory.json", "ssp-cbom-inventory.json"];
+  writeFileSync(".schema-cache/ssp-system-cbom.json", JSON.stringify(sys));
+  const plan = spawnSync(process.execPath, ["ssp.mjs", ".schema-cache/ssp-system-cbom.json"], { encoding: "utf8" });
+  writeFileSync(".schema-cache/test-ssp-cbom.json", plan.stdout);
+  const vp = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/test-ssp-cbom.json"], { encoding: "utf8" });
+  const items = plan.status === 0 ? JSON.parse(plan.stdout)["system-security-plan"]["system-implementation"]["inventory-items"] : [];
+  const legacy = items.find((i) => i.props.some((p) => p.name === "asset-id" && p.value === "crypto/certificate/cert/legacy.example.org"));
+  const pv = (it, n) => it?.props.find((p) => p.name === n)?.value;
+  writeFileSync(".schema-cache/ssp-system-cbom-bad.json", JSON.stringify({ ...sys, inventory: ["ssp-cbom-inventory.json", "ssp-cbom-inventory.json"] }));
+  const dup = spawnSync(process.execPath, ["ssp.mjs", ".schema-cache/ssp-system-cbom-bad.json"], { encoding: "utf8" });
+  for (const [name, ok] of [
+    ["the CBOM's assets enter the plan as inventory-items, next to the other inventory, and the plan validates",
+      inv.status === 0 && plan.status === 0 && vp.status === 0 && items.length === 1 + bom.components.length],
+    ["each item keeps its own source, its BOM reference and its quantum level",
+      pv(legacy, "inventory-source")?.startsWith("CycloneDX CBOM urn:uuid:") && pv(legacy, "bom-ref") === "crypto/certificate/cert/legacy.example.org"
+      && pv(legacy, "nist-quantum-security-level") === "0" && pv(legacy, "asset-type") === "cryptographic-asset"
+      && pv(items.find((i) => pv(i, "asset-type") === "dns-record"), "inventory-source") === "Fixture state"],
+    ["an ID in two inventories is refused", dup.status === 1 && /listed twice/.test(dup.stderr)],
+  ]) {
+    failed += !ok;
+    console.log(`${ok ? "ok  " : "FAIL"} cbom: ${name}${ok ? "" : ": " + inv.stderr + plan.stderr + vp.stdout}`);
+  }
+}
 process.exit(failed ? 1 : 0);
