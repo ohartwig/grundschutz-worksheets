@@ -6,6 +6,16 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.12.0](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.11.9...v1.12.0) (2026-12-06)
+
+### :sparkles: Features
+
+* a cryptographic BOM in CycloneDX 1.6, from observations
+
+### :repeat: Continuous Integrations
+
+* **deps:** update registry.ole-hartwig.eu/devops/images/python:3.14 docker digest to b32a0cd
+
 ## [1.11.9](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.11.8...v1.11.9) (2026-12-06)
 
 ### :repeat: Chores
