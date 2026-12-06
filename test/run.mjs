@@ -1252,4 +1252,119 @@ for (const [file, want] of cases) {
     console.log(`${ok ? "ok  " : "FAIL"} cbom: ${name}${ok ? "" : ": " + inv.stderr + plan.stderr + vp.stdout}`);
   }
 }
+// aibom.mjs: a workload's declared models -> CycloneDX 1.6 AI-BOM, every model
+// pinned or with its reason, consumed models without training data, and the
+// models in the inventory form of ssp.mjs.
+{
+  const { writeFileSync, readFileSync, mkdirSync } = await import("node:fs");
+  mkdirSync(".schema-cache", { recursive: true });
+  const fx = "test/fixtures/aibom/workload.json";
+  const gen = (...a) => spawnSync(process.execPath, ["aibom.mjs", ...a], { encoding: "utf8" });
+  const a = gen(fx);
+  const same = a.status === 0 && a.stdout === gen(fx).stdout;
+  writeFileSync(".schema-cache/test-aibom.json", a.stdout);
+  const v = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/test-aibom.json"], { encoding: "utf8" });
+  const bom = a.status === 0 ? JSON.parse(a.stdout) : { components: [], services: [], dependencies: [], metadata: { component: {} } };
+  const by = Object.fromEntries([...bom.components, ...bom.services].map((c) => [c["bom-ref"], c]));
+  const prop = (o, name) => o?.properties?.find((p) => p.name === `grundschutz-worksheets:${name}`)?.value;
+  const input = JSON.parse(readFileSync(fx, "utf8"));
+  const variant = (name, change) => {
+    const f = `.schema-cache/aibom-${name}.json`;
+    writeFileSync(f, JSON.stringify(change(structuredClone(input))));
+    return gen(f);
+  };
+  const noReason = variant("noreason", (i) => { delete i.models[0].unpinned; return i; });
+  const both = variant("both", (i) => { i.models[1].unpinned = { reason: "x" }; return i; });
+  const foreign = variant("foreign", (i) => { i.models[1].version = "v2:0"; return i; });
+  const status = variant("status", (i) => { i.models[1].approval.status = "fine"; return i; });
+  const twice = variant("twice", (i) => { i.models.push(i.models[0]); return i; });
+  const noService = variant("noservice", (i) => { i.models[0].service = "elsewhere"; return i; });
+  const noUseCase = variant("nousecase", (i) => { delete i.workload.useCase; return i; });
+  const noData = variant("nodata", (i) => { i.workload.dataClasses = []; return i; });
+  const none = variant("none", (i) => { i.models = []; return i; });
+  const broken = JSON.parse(a.stdout || "{}");
+  if (broken.components) broken.components[0].modelCard.modelParameters.approach = { type: "guessing" };
+  writeFileSync(".schema-cache/test-aibom-broken.json", JSON.stringify(broken));
+  const vb = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/test-aibom-broken.json"], { encoding: "utf8" });
+  const large = by["model/eu.vendor.large-4-6"];
+  const small = by["model/vendor.small-2-v1:0"];
+  for (const [name, ok] of [
+    ["deterministic, and validates against the CycloneDX 1.6 schema", same && v.status === 0],
+    ["a schema violation fails validation", vb.status === 1],
+    ["every model is a machine-learning-model named by the ID it is called with, with its supplier",
+      bom.components.length === 2 && bom.components.every((c) => c.type === "machine-learning-model")
+      && large?.name === "eu.vendor.large-4-6" && small?.supplier.name === "Other Vendor"],
+    ["a pinned model carries its version", small?.version === "v1:0" && prop(small, "pinning") === "pinned" && !prop(small, "pinning-exception")],
+    ["an unpinned model carries the reason as a property, not an omission",
+      large && !large.version && prop(large, "pinning") === "unversioned"
+      && prop(large, "pinning-exception") === "the provider issues no versioned ID for this model (governance/models.md#pinning)"
+      && prop(bom.metadata, "models-unpinned") === "1"],
+    ["a consumed model card: task and formats, the use case, no training approach and no datasets",
+      large?.modelCard.modelParameters.task === "text-generation" && !large.modelCard.modelParameters.approach
+      && !large.modelCard.modelParameters.datasets && large.modelCard.considerations.useCases[0] === "UC-9: Lead discovery and scoring"
+      && large.modelCard.properties[0].value.startsWith("none: a hosted model")],
+    ["approval, use case, inference profile and routing per model",
+      prop(large, "approval") === "approved" && prop(small, "approval") === "approved-with-conditions"
+      && prop(large, "use-case") === "UC-9" && prop(large, "inference-profile") === "eu.vendor.large-4-6"
+      && prop(large, "routing") === "eu-central-1, eu-north-1, eu-west-1"],
+    ["the workload names its use case, data classes and risk class",
+      bom.metadata.component.name === "Lead agent" && prop(bom.metadata.component, "use-case") === "UC-9"
+      && bom.metadata.component.properties.filter((p) => p.name === "grundschutz-worksheets:data-class").length === 2
+      && prop(bom.metadata.component, "risk-class") === "Limited"
+      && bom.metadata.component.properties.some((p) => p.name === "example:owner")],
+    ["the endpoint is a service that receives the data classes; the tool is a service of its own",
+      JSON.stringify(by["service/inference"]?.data.map((d) => d.classification)) === JSON.stringify(input.workload.dataClasses)
+      && prop(by["service/inference"], "region") === "eu-north-1"
+      && prop(by["tool/crm"], "role") === "agent tool (mcp)" && by["tool/crm"].endpoints[0] === "https://mcp.crm.example.test/mcp"],
+    ["dependencies: the workload uses its models and tools, each model its service",
+      JSON.stringify(bom.dependencies) === JSON.stringify([
+        { ref: "workload", dependsOn: ["model/eu.vendor.large-4-6", "model/vendor.small-2-v1:0", "tool/crm"] },
+        { ref: "model/eu.vendor.large-4-6", dependsOn: ["service/inference"] },
+        { ref: "model/vendor.small-2-v1:0", dependsOn: ["service/inference"] }])],
+    ["declared, never observed: every component and service says so, and where it is declared",
+      [...bom.components, ...bom.services].every((c) => prop(c, "evidence") === "declared")
+      && small?.evidence.occurrences[0].location === "deploy/values.yaml (AI_MODEL_NANO)"],
+    ["an unpinned model without a reason is refused", noReason.status === 1 && /no reason given/.test(noReason.stderr)],
+    ["pinned and unpinned at once is refused", both.status === 1 && /unpinned at once/.test(both.stderr)],
+    ["a pinned version that is not part of the ID is refused", foreign.status === 1 && /not part of the identifier/.test(foreign.stderr)],
+    ["an unknown approval status is refused", status.status === 1 && /approval.status/.test(status.stderr)],
+    ["a model listed twice is refused", twice.status === 1 && /listed twice/.test(twice.stderr)],
+    ["a model on an unknown service is refused", noService.status === 1 && /not a service of this input/.test(noService.stderr)],
+    ["a workload without a use case or data classes is refused",
+      noUseCase.status === 1 && /useCase/.test(noUseCase.stderr) && noData.status === 1 && /dataClasses/.test(noData.stderr)],
+    ["no models is refused", none.status === 1 && /no models/.test(none.stderr)],
+  ]) {
+    failed += !ok;
+    console.log(`${ok ? "ok  " : "FAIL"} aibom: ${name}${ok ? "" : ": " + a.stderr + v.stdout + vb.stdout}`);
+  }
+  // --inventory: the models enter the plan next to another inventory.
+  const inv = gen(fx, "--inventory");
+  writeFileSync(".schema-cache/ssp-aibom-inventory.json", inv.stdout);
+  writeFileSync(".schema-cache/ssp-dns-inventory-ai.json", JSON.stringify({ source: "Fixture state", items: [
+    { id: "example.org|www.example.org|A", type: "dns-record", description: "A record www.example.org" }] }));
+  const sys = JSON.parse(readFileSync("test/fixtures/ssp/system.json", "utf8"));
+  sys.profile.file = "../test/fixtures/ssp/profile.json";
+  sys.components = ["ssp-component.json"];
+  sys.results = ["ssp-results.json"];
+  sys.reviews = "../test/fixtures/ssp/reviews.json";
+  sys.inventory = ["ssp-dns-inventory-ai.json", "ssp-aibom-inventory.json"];
+  writeFileSync(".schema-cache/ssp-system-aibom.json", JSON.stringify(sys));
+  const plan = spawnSync(process.execPath, ["ssp.mjs", ".schema-cache/ssp-system-aibom.json"], { encoding: "utf8" });
+  writeFileSync(".schema-cache/test-ssp-aibom.json", plan.stdout);
+  const vp = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/test-ssp-aibom.json"], { encoding: "utf8" });
+  const items = plan.status === 0 ? JSON.parse(plan.stdout)["system-security-plan"]["system-implementation"]["inventory-items"] : [];
+  const pv = (it, n) => it?.props.find((p) => p.name === n)?.value;
+  const item = items.find((i) => pv(i, "asset-id") === "ai/lead-agent/model/vendor.small-2-v1:0");
+  for (const [name, ok] of [
+    ["the models enter the plan as inventory-items, next to the other inventory, and the plan validates",
+      inv.status === 0 && plan.status === 0 && vp.status === 0 && items.length === 1 + bom.components.length],
+    ["each item names its model, workload, use case, approval and pinning",
+      pv(item, "inventory-source")?.startsWith("CycloneDX AI-BOM urn:uuid:") && pv(item, "asset-type") === "machine-learning-model"
+      && pv(item, "model-id") === "vendor.small-2-v1:0" && pv(item, "workload") === "lead-agent" && pv(item, "use-case") === "UC-9"
+      && pv(item, "approval") === "approved-with-conditions" && pv(item, "pinning") === "pinned"],
+  ]) {
+    failed += !ok;
+    console.log(`${ok ? "ok  " : "FAIL"} aibom: ${name}${ok ? "" : ": " + inv.stderr + plan.stderr + vp.stdout}`);
+  }
+}
 process.exit(failed ? 1 : 0);
