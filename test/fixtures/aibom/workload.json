@@ -1,0 +1,35 @@
+{
+ "timestamp": "2026-12-06T03:00:00Z",
+ "workload": {
+  "id": "lead-agent", "name": "Lead agent", "version": "2.1.0",
+  "description": "Finds, enriches and scores sales leads",
+  "useCase": { "id": "UC-9", "name": "Lead discovery and scoring", "status": "In review", "source": "governance/use-cases.md" },
+  "dataClasses": ["Public business contact data", "Personal data (GDPR)"],
+  "riskClass": "Limited",
+  "oversight": "a person reviews every qualified lead",
+  "properties": [{ "name": "example:owner", "value": "Jane Doe" }]
+ },
+ "services": [
+  { "id": "inference", "name": "Model inference API", "provider": "Example Cloud",
+    "endpoints": ["https://inference.eu-north-1.example-cloud.test"], "region": "eu-north-1",
+    "authenticated": true, "trustZone": "provider" }
+ ],
+ "models": [
+  { "id": "eu.vendor.large-4-6", "name": "Large 4.6", "supplier": "Vendor", "service": "inference",
+    "roles": ["full"], "inferenceProfile": "eu.vendor.large-4-6",
+    "routing": ["eu-west-1", "eu-central-1", "eu-north-1"],
+    "unpinned": { "reason": "the provider issues no versioned ID for this model", "reference": "governance/models.md#pinning" },
+    "approval": { "status": "approved", "source": "governance/providers.md" },
+    "task": "text-generation", "inputs": ["text"], "outputs": ["text"],
+    "location": "config/ai.php (model_tiers.full default)" },
+  { "id": "vendor.small-2-v1:0", "name": "Small 2", "supplier": "Other Vendor", "service": "inference",
+    "roles": ["nano"], "version": "v1:0",
+    "approval": { "status": "approved-with-conditions", "source": "governance/providers.md" },
+    "task": "text-generation", "inputs": ["text"], "outputs": ["text"],
+    "location": "deploy/values.yaml (AI_MODEL_NANO)" }
+ ],
+ "tools": [
+  { "id": "crm", "name": "CRM MCP server", "kind": "mcp", "provider": "Example CRM",
+    "endpoints": ["https://mcp.crm.example.test/mcp"], "authenticated": true }
+ ]
+}

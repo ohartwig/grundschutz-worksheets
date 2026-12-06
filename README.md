@@ -530,7 +530,8 @@ example the DNS records of an OpenTofu state -- becomes the plan's
 `inventory-items`, so the plan lists what exists by code, not by memory.
 `inventory` may also be a list of files, each item keeping its own source and
 optional `props`; `cbom.mjs --inventory` writes the assets of a cryptographic
-BOM in that form (next section).
+BOM in that form, `aibom.mjs --inventory` the models of an AI workload (next
+sections).
 
 Assessment results are **referenced, not merged**. Each requirement names its
 latest assessment (`assessed`, `assessment-state`, `assessment-check`); one
@@ -622,6 +623,41 @@ node cbom.mjs observations.json --inventory > crypto-inventory.json   # for ssp.
 The BOM states what is in use. Whether that is good enough -- RSA below some
 size, a curve, a missing post-quantum group -- is a policy, and belongs to the
 check that reads the same observations and writes an assessment result.
+
+## The models in use: an AI-BOM
+
+`aibom.mjs` writes an AI bill of materials as CycloneDX 1.6, one document per
+AI workload: the models it calls (`machine-learning-model`, each with a model
+card), the service that serves them, the tools the agent may use (an MCP
+server, say), and what the workload's governance says -- use case, data
+classes, approval of each model, pinning. Its input is the workload's
+configuration already joined with those records, in one normalised form (the
+header of `aibom.mjs` describes it). The tool knows nothing about where the
+configuration lives or which provider serves the model.
+
+```bash
+node aibom.mjs workload.json > aibom.json && node validate.mjs aibom.json
+node aibom.mjs workload.json --inventory > ai-inventory.json   # for ssp.mjs
+```
+
+- **Named as called.** A model's `name` is the identifier the workload calls it
+  with (a provider model ID, an inference profile); the human name is a
+  property.
+- **Pinned, or the reason why not.** A model names the version it is pinned
+  to, or says why it is not -- a provider that issues no versioned identifier,
+  for instance. The reason becomes the property
+  `grundschutz-worksheets:pinning-exception`; an unpinned model without one is
+  an error, not an empty field.
+- **Consumed, not trained.** For a hosted model the model card has no training
+  approach and no datasets, by design, and says so as
+  `grundschutz-worksheets:training`.
+- **Data classes on the service.** What the workload sends to its models is
+  the `data` of the inference service, one entry per class.
+- **Declared only.** Every component is `grundschutz-worksheets:evidence=declared`.
+  Which models were actually served is an observation, for the check that
+  compares it with the BOM: a model served that no BOM declares is the
+  finding such a check exists for.
+- **Validated** against the CycloneDX 1.6 schema by `validate.mjs`, as the CBOM.
 
 ## How the claims are checked: an assessment plan
 
