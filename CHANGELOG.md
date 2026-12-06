@@ -6,6 +6,12 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.13.0](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.12.0...v1.13.0) (2026-12-06)
+
+### :sparkles: Features
+
+* an AI-BOM in CycloneDX 1.6, one per AI workload
+
 ## [1.12.0](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.11.9...v1.12.0) (2026-12-06)
 
 ### :sparkles: Features
