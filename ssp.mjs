@@ -44,14 +44,17 @@
 //     "components": ["component-a.json"],
 //     "results": ["results-2026-10-01.json"],
 //     "reviews": "reviews.json",
-//     "inventory": "inventory.json"                       optional
+//     "inventory": "inventory.json"                       optional, or a list
 //   }
 // inventory.json (optional): what the infrastructure code declares, as
 //   { "source": "OpenTofu state of example-infra",
 //     "items": [{ "id": "example.org|www.example.org|A", "type": "dns-record",
-//                 "description": "A record www.example.org" }] }
+//                 "description": "A record www.example.org",
+//                 "props": [{ "name": "bom-ref", "value": "..." }] }] }   props optional
 // becomes the plan's inventory-items, so the plan lists what exists by code,
-// not by memory.
+// not by memory. Several files are read in turn, each item keeping its own
+// source; `cbom.mjs --inventory` writes the cryptographic assets of a CBOM in
+// this form. An ID may appear only once across all of them.
 // reviews.json (optional): { "date": "2026-09-26", "source": "SoA check",
 //   "by": "J. Doe",                                       optional
 //   "requirements": [{ "id": "KONF.3.2", "state": "implemented|partial|planned",
@@ -190,17 +193,21 @@ const measured = measurements(
 
 // --- What the infrastructure code declares: the inventory. ---------------
 let inventory = [];
-let inventorySource = "";
 if (s.inventory) {
-  const inv = read(s.inventory, "inventory");
-  inventorySource = inv.source || "";
   const seen = new Set();
-  for (const it of inv.items ?? []) {
-    if (!it.id || !it.type) fail(`inventory: every item needs "id" and "type"`);
-    if (seen.has(it.id)) fail(`inventory: "${it.id}" is listed twice`);
-    seen.add(it.id);
+  for (const f of [s.inventory].flat()) {
+    const inv = read(f, "inventory");
+    for (const it of inv.items ?? []) {
+      if (!it.id || !it.type) fail(`inventory: every item needs "id" and "type"`);
+      if (seen.has(it.id)) fail(`inventory: "${it.id}" is listed twice`);
+      seen.add(it.id);
+      for (const p of it.props ?? [])
+        if (!/^[A-Za-z_][\w.-]*$/.test(p?.name ?? "") || typeof p.value !== "string" || !p.value)
+          fail(`inventory: "${it.id}": every prop needs a name (letters, digits, - _ .) and a non-empty value`);
+      inventory.push({ ...it, source: inv.source || "" });
+    }
   }
-  inventory = [...(inv.items ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+  inventory.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 // --- What a person reviewed, dated. ----------------------------------------
@@ -446,7 +453,8 @@ const out = {
           props: [
             { name: "asset-id", value: it.id },
             { name: "asset-type", ns: NS, value: it.type },
-            ...(inventorySource ? [{ name: "inventory-source", ns: NS, value: inventorySource }] : []),
+            ...(it.source ? [{ name: "inventory-source", ns: NS, value: it.source }] : []),
+            ...(it.props ?? []).map((p) => ({ name: p.name, ns: NS, value: p.value })),
           ],
         })),
       }),

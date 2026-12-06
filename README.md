@@ -528,6 +528,9 @@ definition says what that build had, not what the whole system does.
 An optional `inventory` file -- what the infrastructure code declares, for
 example the DNS records of an OpenTofu state -- becomes the plan's
 `inventory-items`, so the plan lists what exists by code, not by memory.
+`inventory` may also be a list of files, each item keeping its own source and
+optional `props`; `cbom.mjs --inventory` writes the assets of a cryptographic
+BOM in that form (next section).
 
 Assessment results are **referenced, not merged**. Each requirement names its
 latest assessment (`assessed`, `assessment-state`, `assessment-check`); one
@@ -579,6 +582,46 @@ Why not compliance-trestle, which assembles plans too: at 5.1.0 its
 `ssp-assemble` rejects version-5 UUIDs, drops the links of implemented
 requirements and flattens nested catalog groups. The CI still reads every generated plan with trestle, as an
 advisory cross-check.
+
+## The cryptography in use: a CBOM
+
+`cbom.mjs` writes a cryptographic bill of materials as
+[CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/): the algorithms, keys,
+certificates and protocols a system uses, each with its NIST quantum security
+level and the place it was found. Its input is what a check already observed
+-- a TLS handshake, a key's metadata, a JSON Web Key Set, a DNSKEY record -- in
+one normalised form (the header of `cbom.mjs` describes it). The tool knows
+nothing about how the observations were made.
+
+```bash
+node cbom.mjs observations.json > cbom.json && node validate.mjs cbom.json
+node cbom.mjs observations.json --inventory > crypto-inventory.json   # for ssp.mjs
+```
+
+- **Levels from one table.** `nistQuantumSecurityLevel` is NIST's post-quantum
+  category (1 AES-128, 2 SHA-256, 3 AES-192, 4 SHA-384, 5 AES-256); 0 for
+  everything that rests on factoring or discrete logarithms -- RSA, ECDSA,
+  ECDH, EdDSA. A hybrid such as `X25519MLKEM768` has the level of its strongest
+  part. `classicalSecurityLevel` follows NIST SP 800-57 Part 1, Table 2. An
+  algorithm the table does not know is an error: a CBOM is read for exactly
+  that level, and a gap would read as "nothing to migrate".
+- **Every asset carries its level.** Algorithms have it where CycloneDX puts
+  it; certificates, keys and protocols carry the lowest level of the algorithms
+  they use as the property `grundschutz-worksheets:nistQuantumSecurityLevel`.
+- **Where it was found.** Every asset has `evidence.occurrences` with the
+  location (an endpoint, a key store, a file).
+- **Observed and declared apart.** An asset only configuration states -- the
+  algorithms a WebAuthn relying party offers, a key type in a config file --
+  is marked `grundschutz-worksheets:evidence=declared`, and the algorithms it
+  names are components of their own (`crypto/declared/algorithm/…`), never
+  merged into an observed one of the same name. A CBOM never says that a
+  declared asset runs, and a policy check should not count it as satisfied.
+- **Validated** against the official CycloneDX 1.6 schema by `validate.mjs`,
+  which recognises a CycloneDX document by its `bomFormat`.
+
+The BOM states what is in use. Whether that is good enough -- RSA below some
+size, a curve, a missing post-quantum group -- is a policy, and belongs to the
+check that reads the same observations and writes an assessment result.
 
 ## How the claims are checked: an assessment plan
 
@@ -819,7 +862,8 @@ carries; compare two commits by it, not by ID.
 ## Validating OSCAL files
 
 `validate.mjs` checks OSCAL JSON against the official NIST schema for the
-version each file declares (`metadata.oscal-version`). The BSI library mixes
+version each file declares (`metadata.oscal-version`), and a CycloneDX document
+against the CycloneDX schema of its `specVersion` (1.6 ships in `schemas/`). The BSI library mixes
 versions — at commit `367d775` catalogs and profiles 1.1.3, the mapping and the
 newer component definitions 1.2.2, older component definitions still 1.1.2 — so
 the schema is chosen per file. The schemas ship in `schemas/` (NIST releases, unchanged) and are
