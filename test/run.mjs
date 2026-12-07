@@ -1367,4 +1367,97 @@ for (const [file, want] of cases) {
     console.log(`${ok ? "ok  " : "FAIL"} aibom: ${name}${ok ? "" : ": " + inv.stderr + plan.stderr + vp.stdout}`);
   }
 }
+// cbom-image.mjs: scanner output of an image -> observations for cbom.mjs.
+// The private keys are made here, at run time: a key in a fixture would be a
+// key in the repository, and a secret scanner's finding.
+{
+  const { mkdirSync, writeFileSync, readFileSync, rmSync } = await import("node:fs");
+  const { generateKeyPairSync } = await import("node:crypto");
+  const dir = ".schema-cache/cbom-image-files";
+  rmSync(dir, { recursive: true, force: true });
+  for (const d of ["srv/app", "root/.ssh", "usr/lib"]) mkdirSync(`${dir}/${d}`, { recursive: true });
+  const pem = (type, opts, exp) => generateKeyPairSync(type, opts).privateKey.export(exp);
+  writeFileSync(`${dir}/srv/app/legacy.key`, pem("rsa", { modulusLength: 2048 }, { type: "pkcs8", format: "pem" }));
+  writeFileSync(`${dir}/srv/app/tls.key`, pem("ec", { namedCurve: "P-256" }, { type: "sec1", format: "pem" }));
+  writeFileSync(`${dir}/srv/app/sealed.key`, pem("rsa", { modulusLength: 2048 }, { type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "test" }));
+  // openssh-key-v1 with an Ed25519 public blob; the private part is never read.
+  const sshStr = (b) => { const x = Buffer.from(b); const n = Buffer.alloc(4); n.writeUInt32BE(x.length); return Buffer.concat([n, x]); };
+  const blob = Buffer.concat([sshStr("ssh-ed25519"), sshStr(Buffer.alloc(32, 7))]);
+  const ossh = Buffer.concat([Buffer.from("openssh-key-v1\0", "latin1"), sshStr("none"), sshStr("none"), sshStr(""), Buffer.from([0, 0, 0, 1]), sshStr(blob), sshStr(Buffer.alloc(64))]);
+  writeFileSync(`${dir}/root/.ssh/id_ed25519`, `-----BEGIN OPENSSH PRIVATE KEY-----\n${ossh.toString("base64").replace(/(.{70})/g, "$1\n")}\n-----END OPENSSH PRIVATE KEY-----\n`);
+  // The marker without a key, as libssh and the MIME database carry it.
+  writeFileSync(`${dir}/usr/lib/libmarker.so`, "\x7fELF\0-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4\n-----END RSA PRIVATE KEY-----\n\0");
+  const subject = "registry.example/app@sha256:" + "0".repeat(64);
+  const run = (...extra) => spawnSync(process.execPath, ["cbom-image.mjs", "--theia", "test/fixtures/cbom-image/theia.json",
+    "--subject", subject, "--timestamp", "2026-12-07T06:00:00Z", ...extra], { encoding: "utf8" });
+  const a = run("--sbom", "test/fixtures/cbom-image/sbom.json", "--files", dir);
+  const b = run("--sbom", "test/fixtures/cbom-image/sbom.json", "--files", dir);
+  const obs = a.status === 0 ? JSON.parse(a.stdout) : { assets: [] };
+  writeFileSync(".schema-cache/cbom-image-obs.json", a.stdout);
+  const gen = spawnSync(process.execPath, ["cbom.mjs", ".schema-cache/cbom-image-obs.json"], { encoding: "utf8" });
+  writeFileSync(".schema-cache/cbom-image.json", gen.stdout);
+  const v = spawnSync(process.execPath, ["validate.mjs", ".schema-cache/cbom-image.json"], { encoding: "utf8" });
+  const bom = gen.status === 0 ? JSON.parse(gen.stdout) : { components: [], metadata: {} };
+  const keys = obs.assets.filter((x) => x.keyType === "private-key");
+  const keyAt = (p) => keys.find((k) => k.location === p);
+  const certs = obs.assets.filter((x) => x.type === "certificate");
+  const anchor = (c) => c.properties.find((p) => p.name === "grundschutz-worksheets:trust-anchor").value;
+  const libs = obs.assets.filter((x) => x.type === "library").map((l) => `${l.family}:${l.name}`).sort();
+  // Without the files nothing is parsed, so nothing is listed as a key.
+  const bare = run();
+  const bareObs = bare.status === 0 ? JSON.parse(bare.stdout) : { assets: [{ keyType: "private-key" }] };
+  // One certificate in two files is one asset with two places.
+  const theia = JSON.parse(readFileSync("test/fixtures/cbom-image/theia.json", "utf8"));
+  const root = theia.components.find((c) => c.name === "Example Root CA");
+  theia.components.push({ ...root, "bom-ref": "copy", evidence: { occurrences: [{ location: "/etc/pki/tls/certs/ca-bundle.crt" }] } });
+  writeFileSync(".schema-cache/cbom-image-theia-twice.json", JSON.stringify(theia));
+  const twice = spawnSync(process.execPath, ["cbom-image.mjs", "--theia", ".schema-cache/cbom-image-theia-twice.json", "--subject", subject,
+    "--timestamp", "2026-12-07T06:00:00Z"], { encoding: "utf8" });
+  const twiceRoot = twice.status === 0 ? JSON.parse(twice.stdout).assets.filter((x) => x.subject === "Example Root CA") : [];
+  // An unknown signature algorithm is refused, as cbom.mjs refuses one.
+  const odd = JSON.parse(readFileSync("test/fixtures/cbom-image/theia.json", "utf8"));
+  for (const c of odd.components) if (c.name === "SHA256-RSA") c.name = "GOST-R3410";
+  writeFileSync(".schema-cache/cbom-image-odd.json", JSON.stringify(odd));
+  const oddRun = spawnSync(process.execPath, ["cbom-image.mjs", "--theia", ".schema-cache/cbom-image-odd.json", "--subject", subject], { encoding: "utf8" });
+  // cbom.mjs: only a key may leave its algorithm out, and only saying why.
+  writeFileSync(".schema-cache/cbom-image-noalg.json", JSON.stringify({ timestamp: "2026-12-07T06:00:00Z",
+    assets: [{ id: "k", type: "key", evidence: "observed", location: "/k", keyType: "private-key", algorithm: null }] }));
+  const noalg = spawnSync(process.execPath, ["cbom.mjs", ".schema-cache/cbom-image-noalg.json"], { encoding: "utf8" });
+  const { algorithm } = await import("../cbom.mjs");
+  for (const [name, ok] of [
+    ["deterministic; cbom.mjs writes a CBOM from it that validates", a.status === 0 && a.stdout === b.stdout && gen.status === 0 && v.status === 0],
+    ["the image is the CBOM's container component", bom.metadata.component?.type === "container"
+      && bom.metadata.component?.name === "registry.example/app" && bom.metadata.component?.version === `sha256:${"0".repeat(64)}`
+      && bom.metadata.properties.some((p) => p.name === "grundschutz-worksheets:subject" && p.value === subject)],
+    ["private keys that parse are listed, with algorithm and size",
+      JSON.stringify(keyAt("/srv/app/legacy.key")?.algorithm) === JSON.stringify({ name: "RSA", size: 2048 })
+      && JSON.stringify(keyAt("/srv/app/tls.key")?.algorithm) === JSON.stringify({ name: "ECDSA", curve: "prime256v1" })],
+    ["an OpenSSH and an encrypted PKCS#8 key are found, which the scanner missed",
+      JSON.stringify(keyAt("/root/.ssh/id_ed25519")?.algorithm) === JSON.stringify({ name: "EdDSA", curve: "Ed25519" })
+      && keyAt("/srv/app/sealed.key")?.algorithm === null && keyAt("/srv/app/sealed.key")?.unreadable === "encrypted PKCS#8"
+      && bom.components.some((c) => c.properties?.some((p) => p.name === "grundschutz-worksheets:algorithm-unreadable"))],
+    ["a private-key marker that is not a key is dropped, and said so",
+      !keyAt("/usr/lib/libmarker.so") && keys.length === 4 && /dropped -- \/usr\/lib\/libmarker\.so/.test(a.stderr)],
+    ["without the files, a scanner hit is reported, not listed", bare.status === 0
+      && !bareObs.assets.some((x) => x.keyType === "private-key") && /unverified -- \/srv\/app\/legacy\.key/.test(bare.stderr)],
+    ["a trust-store certificate is a trust anchor, the application's is not",
+      certs.length === 2 && anchor(certs.find((c) => c.subject === "Example Root CA")) === "true"
+      && anchor(certs.find((c) => c.subject === "app.example.org")) === "false"
+      && JSON.stringify(certs.find((c) => c.subject === "app.example.org").publicKey) === JSON.stringify({ name: "ECDSA", curve: "prime256v1" })],
+    ["one certificate in two files is one asset with two places", twiceRoot.length === 1
+      && JSON.stringify(twiceRoot[0].locations) === JSON.stringify(["/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/certs/example-root.pem"])],
+    ["crypto libraries from the SBOM, by family; others and npm's 'stdlib' are not",
+      JSON.stringify(libs) === JSON.stringify(["go-stdlib:stdlib", "go-x-crypto:golang.org/x/crypto", "libgcrypt:libgcrypt20", "openssl:libopenssl3", "openssl:openssl"])
+      && bom.components.some((c) => c.type === "library" && c.purl === "pkg:golang/stdlib@1.25.4"
+        && c.properties.some((p) => p.name === "grundschutz-worksheets:crypto-library" && p.value === "go-stdlib")
+        && c.evidence.occurrences[0].location === "/usr/bin/app")],
+    ["an unknown signature algorithm is refused", oddRun.status === 1 && /unknown signature algorithm GOST-R3410/.test(oddRun.stderr)],
+    ["cbom.mjs: a key without algorithm and without a reason is refused", noalg.status === 1 && /unreadable/.test(noalg.stderr)],
+    ["cbom.mjs: DSA has the strength of its modulus", algorithm({ name: "DSA", size: 2048 }).props.classicalSecurityLevel === 112
+      && algorithm({ name: "DSA", size: 2048 }).props.nistQuantumSecurityLevel === 0],
+  ]) {
+    failed += !ok;
+    console.log(`${ok ? "ok  " : "FAIL"} cbom-image: ${name}${ok ? "" : ": " + a.stderr + gen.stderr + v.stdout + oddRun.stderr}`);
+  }
+}
 process.exit(failed ? 1 : 0);
