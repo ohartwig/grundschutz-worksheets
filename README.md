@@ -624,6 +624,57 @@ The BOM states what is in use. Whether that is good enough -- RSA below some
 size, a curve, a missing post-quantum group -- is a policy, and belongs to the
 check that reads the same observations and writes an assessment result.
 
+### What an image contains: a CBOM per image
+
+`cbom-image.mjs` turns a scan of a container image into observations for
+`cbom.mjs`: the certificates and private keys in its file system, and the
+libraries in it that implement cryptography. It reads the CycloneDX output of
+[CBOMkit-theia](https://github.com/cbomkit/cbomkit-theia), optionally a
+CycloneDX SBOM of the same image (syft, trivy), and optionally copies of the
+files that may hold a private key.
+
+```bash
+cbomkit-theia dir rootfs/ > theia.json
+syft dir:rootfs/ -o cyclonedx-json > sbom.json
+# copy every file with a "PRIVATE KEY" header to keys/<its path>
+node cbom-image.mjs --theia theia.json --sbom sbom.json --files keys/ \
+  --subject registry.example/app@sha256:... > observations.json
+node cbom.mjs observations.json > cbom.json && node validate.mjs cbom.json
+```
+
+- **A private key is listed only when it parses.** Pattern matching finds the
+  text `-----BEGIN RSA PRIVATE KEY-----` in libssh, libcrypto and the MIME
+  magic database, which hold the marker and no key. On one distribution image
+  the scanner reported eight private keys and none was one. It also missed an
+  OpenSSH and an encrypted PKCS#8 key in a test. So every PEM private-key
+  block in the given files is parsed: PKCS#1, PKCS#8 and SEC1 with node's
+  crypto, OpenSSH by its header, an encrypted key as a key whose algorithm is
+  unreadable (and says so). A block that does not parse is reported as
+  dropped; a scanner hit without the file is reported as unverified, and
+  neither enters the BOM.
+- **One certificate, one asset.** A distribution ships each CA root several
+  times (a bundle, a p11-kit store, one file per root); the same certificate
+  is one asset with all its locations. Algorithm, size and curve of its key
+  are read from the SubjectPublicKeyInfo.
+- **Trust anchors marked.** A certificate found only in trust-store paths
+  carries `grundschutz-worksheets:trust-anchor=true`: the image trusts it, its
+  key is somewhere else. A key-size policy should read it differently from a
+  certificate the software in the image presents. `--trust-store PREFIX` adds
+  paths.
+- **Libraries by name.** SBOM components whose name belongs to a known crypto
+  library (OpenSSL, GnuTLS, NSS, libgcrypt, Go's standard library and
+  `x/crypto`, BouncyCastle, …) become CycloneDX `library` components with the
+  property `grundschutz-worksheets:crypto-library`. That says the code is in
+  the image, not that anything calls it.
+- **Not seen:** keys inside PKCS#12 or Java key stores, secrets that are not
+  keys (API tokens are a matter for secret scanning), algorithms compiled into
+  binaries.
+
+`cbom.mjs` gained what this needs, compatibly: `locations` (a list) beside
+`location`, the asset type `library`, a key with `"algorithm": null` and an
+`unreadable` reason, DSA, a `type` for the top component (`container`) and
+extra `properties` for the metadata.
+
 ## The models in use: an AI-BOM
 
 `aibom.mjs` writes an AI bill of materials as CycloneDX 1.6, one document per

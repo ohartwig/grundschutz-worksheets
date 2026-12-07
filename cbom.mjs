@@ -40,6 +40,12 @@
 //         "location": "aws-kms:eu-central-1", "keyType": "private-key",          public-key | private-key | secret-key
 //         "algorithm": { "name": "RSA", "size": 4096 }, "usage": ["sign", "verify"],
 //         "state": "active", "created": "2026-01-01T00:00:00Z" },               optional
+//       { "id": "key/sealed", "type": "key", "evidence": "observed",
+//         "location": "/srv/app/sealed.key", "keyType": "private-key",
+//         "algorithm": null, "unreadable": "encrypted PKCS#8" },                 algorithm hidden: say why
+//       { "id": "lib/openssl", "type": "library", "evidence": "observed",
+//         "locations": ["/usr/lib64/libssl.so.3"], "name": "openssl", "version": "3.5.3",
+//         "purl": "pkg:rpm/opensuse/openssl@3.5.3", "family": "openssl" },        purl, family optional
 //       { "id": "webauthn/rp", "type": "algorithm", "evidence": "declared",
 //         "location": "config/webauthn.yaml", "algorithm": { "name": "EdDSA", "curve": "Ed25519" },
 //         "usage": ["verify"] }
@@ -47,11 +53,24 @@
 //   }
 // Every asset may carry "properties": [{ "name": "...", "value": "..." }],
 // passed through as they are (use a namespace of your own in the name).
+// "locations" (a list) may stand in for "location" where the same asset was
+// found in several places -- one certificate in three trust-store files.
+// A key whose algorithm cannot be read (an encrypted private key) is listed
+// with "algorithm": null and "unreadable" saying why; it carries no level,
+// and nothing else may leave out its algorithm.
+// A "library" is software that implements cryptography (a crypto library a
+// package inventory lists). It is a CycloneDX library component, not a
+// cryptographic asset, and carries no level: it says the code is there, not
+// which of its algorithms anything uses.
+// The top-level "component" may name its CycloneDX "type" (default
+// "platform"; "container" for an image), and "properties" are copied into
+// metadata.properties after the counts.
 //
 // Algorithms ("algorithm", "publicKey", "signature"):
 //   RSA        size; hash for a signature scheme (RSA-SHA256), scheme PSS
 //   ECDSA      curve P-256 | P-384 | P-521 (or secp256r1 ...), hash
 //   ECDH       curve, or a group name; EdDSA curve Ed25519 | Ed448
+//   DSA        size (strength as for RSA of the same modulus)
 //   AES        size 128 | 192 | 256, mode GCM | CCM | CBC | ...
 //   ChaCha20-Poly1305, SHA-1, SHA-256, SHA-384, SHA-512, SHA3-*
 //   HMAC       hash
@@ -234,6 +253,20 @@ export function algorithm(spec) {
     if (!lv) throw new Error(`ML-DSA: parameter must be 44, 65 or 87, got ${spec.parameter}`);
     return { name: `ML-DSA-${spec.parameter}`, props: { primitive: "signature", parameterSetIdentifier: String(spec.parameter), classicalSecurityLevel: lv[1], nistQuantumSecurityLevel: lv[0] } };
   }
+  if (up === "DSA") {
+    const size = spec.size === undefined ? undefined : Number(spec.size);
+    if (size !== undefined && !(Number.isInteger(size) && size > 0)) throw new Error(`DSA: size must be a positive integer, got ${spec.size}`);
+    const hash = hashName(spec.hash);
+    return {
+      name: ["DSA", size, hash.replace("-", "")].filter(Boolean).join("-"),
+      props: {
+        primitive: "signature",
+        ...(size && { parameterSetIdentifier: String(size) }),
+        ...(size && { classicalSecurityLevel: RSA_STRENGTH.find(([b]) => size >= b)?.[1] ?? 0 }),
+        nistQuantumSecurityLevel: 0,
+      },
+    };
+  }
   if (up === "DH" || up === "FFDH") return { name: "DH", props: { primitive: "key-agree", nistQuantumSecurityLevel: 0 } };
   try {
     const h = hashName(name);
@@ -305,9 +338,12 @@ export function buildCbom(input) {
     if (!a.id || typeof a.id !== "string") errors.push(`an asset without an id: ${JSON.stringify(a).slice(0, 120)}`);
     else if (ids.has(a.id)) errors.push(`${a.id}: listed twice`);
     ids.add(a.id);
-    if (!["protocol", "certificate", "key", "algorithm"].includes(a.type)) errors.push(`${a.id}: type must be protocol, certificate, key or algorithm`);
+    if (!["protocol", "certificate", "key", "algorithm", "library"].includes(a.type)) errors.push(`${a.id}: type must be protocol, certificate, key, algorithm or library`);
     if (!["observed", "declared"].includes(a.evidence)) errors.push(`${a.id}: evidence must be observed or declared`);
-    if (!a.location) errors.push(`${a.id}: no location -- where was it found?`);
+    if (a.locations !== undefined && (!Array.isArray(a.locations) || !a.locations.length || a.locations.some((l) => !l || typeof l !== "string"))) errors.push(`${a.id}: locations must be a non-empty list of places`);
+    else if (!a.location && !a.locations) errors.push(`${a.id}: no location -- where was it found?`);
+    if (a.algorithm === null && (a.type !== "key" || !a.unreadable)) errors.push(`${a.id}: only a key may leave out its algorithm, and only with "unreadable" saying why`);
+    if (a.type === "library" && !a.name) errors.push(`${a.id}: a library needs its name`);
   }
   if (errors.length) throw new Error(errors.join("\n"));
 
@@ -316,6 +352,7 @@ export function buildCbom(input) {
   // use never hides inside an observed component (or the other way round).
   const algorithms = new Map(); // bom-ref -> { name, props, functions:Set, locations:Map(location -> context), evidence }
   const ref = (kind, id) => `crypto/${kind}/${id}`;
+  const places = (a) => [...new Set(a.locations ?? [a.location])].sort();
   const use = (spec, a, functions = []) => {
     let alg;
     try {
@@ -328,14 +365,14 @@ export function buildCbom(input) {
     if (!algorithms.has(r)) algorithms.set(r, { name: alg.name, props: alg.props, functions: new Set(), locations: new Map(), evidence: a.evidence });
     const entry = algorithms.get(r);
     for (const f of functions) entry.functions.add(f);
-    entry.locations.set(a.location, entry.locations.get(a.location) ?? a.context ?? "");
+    for (const l of places(a)) entry.locations.set(l, entry.locations.get(l) ?? a.context ?? "");
     return r;
   };
   const levelOf = (refs) => {
     const lv = refs.filter(Boolean).map((r) => algorithms.get(r)?.props.nistQuantumSecurityLevel);
     return lv.length && lv.every((x) => x !== undefined) ? Math.min(...lv) : undefined;
   };
-  const occurrence = (a) => ({ evidence: { occurrences: [{ location: a.location, ...(a.context && { additionalContext: a.context }) }] } });
+  const occurrence = (a) => ({ evidence: { occurrences: places(a).map((location) => ({ location, ...(a.context && { additionalContext: a.context }) })) } });
   const props = (a, level) => [
     { name: `${P}:evidence`, value: a.evidence },
     ...(level !== undefined ? [{ name: `${P}:nistQuantumSecurityLevel`, value: String(level) }] : []),
@@ -353,7 +390,7 @@ export function buildCbom(input) {
     }
     if (a.type === "key") {
       const usage = a.usage ?? [];
-      const algRef = use(a.algorithm, a, usage);
+      const algRef = a.algorithm === null ? null : use(a.algorithm, a, usage);
       if (!["public-key", "private-key", "secret-key", "key"].includes(a.keyType ?? "key")) errors.push(`${a.id}: keyType must be public-key, private-key, secret-key or key`);
       const size = a.algorithm?.size;
       components.push({
@@ -372,7 +409,20 @@ export function buildCbom(input) {
             ...(size && { size: Number(size) }),
           },
         },
-        properties: props(a, levelOf([algRef])),
+        properties: [...props(a, algRef ? levelOf([algRef]) : undefined),
+          ...(a.algorithm === null ? [{ name: `${P}:algorithm-unreadable`, value: String(a.unreadable) }] : [])],
+        ...occurrence(a),
+      });
+      continue;
+    }
+    if (a.type === "library") {
+      components.push({
+        type: "library",
+        "bom-ref": ref("library", a.id),
+        name: String(a.name),
+        ...(a.version && { version: String(a.version) }),
+        ...(a.purl && { purl: String(a.purl) }),
+        properties: [...props(a, undefined), ...(a.family ? [{ name: `${P}:crypto-library`, value: String(a.family) }] : [])],
         ...occurrence(a),
       });
       continue;
@@ -502,7 +552,7 @@ export function buildCbom(input) {
       tools: { components: [{ type: "application", name: "grundschutz-worksheets cbom.mjs" }] },
       ...(input.component?.name && {
         component: {
-          type: "platform",
+          type: input.component.type ?? "platform",
           "bom-ref": "system",
           name: input.component.name,
           ...(input.component.version && { version: String(input.component.version) }),
@@ -512,6 +562,7 @@ export function buildCbom(input) {
         { name: `${P}:assets-observed`, value: String(counts.observed) },
         { name: `${P}:assets-declared`, value: String(counts.declared) },
         { name: `${P}:algorithms`, value: String(new Set([...algorithms.values()].map((e) => e.name)).size) },
+        ...(input.properties ?? []).map((p) => ({ name: String(p.name), value: String(p.value) })),
       ],
     },
     components,
@@ -521,7 +572,7 @@ export function buildCbom(input) {
 // The BOM's assets in the inventory form of ssp.mjs.
 export function inventory(bom) {
   const level = (c) =>
-    c.cryptoProperties.algorithmProperties?.nistQuantumSecurityLevel ??
+    c.cryptoProperties?.algorithmProperties?.nistQuantumSecurityLevel ??
     c.properties?.find((p) => p.name === `${P}:nistQuantumSecurityLevel`)?.value;
   return {
     source: `CycloneDX CBOM ${bom.serialNumber} (${bom.metadata.timestamp})`,
@@ -531,10 +582,10 @@ export function inventory(bom) {
       return {
         id: c["bom-ref"],
         type: "cryptographic-asset",
-        description: `${c.cryptoProperties.assetType} ${c.name}, ${ev} at ${where.join(", ")}`,
+        description: `${c.cryptoProperties?.assetType ?? c.type} ${c.name}${c.version ? ` ${c.version}` : ""}, ${ev} at ${where.join(", ")}`,
         props: [
           { name: "bom-ref", value: c["bom-ref"] },
-          { name: "crypto-asset-type", value: c.cryptoProperties.assetType },
+          { name: "crypto-asset-type", value: c.cryptoProperties?.assetType ?? c.type },
           ...(level(c) !== undefined ? [{ name: "nist-quantum-security-level", value: String(level(c)) }] : []),
           { name: "evidence", value: ev },
         ],
@@ -559,7 +610,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   }
   const out = args.includes("--inventory") ? inventory(bom) : bom;
   const n = bom.components.length;
-  const zero = bom.components.filter((c) => c.cryptoProperties.assetType === "algorithm" && c.cryptoProperties.algorithmProperties.nistQuantumSecurityLevel === 0).length;
+  const zero = bom.components.filter((c) => c.cryptoProperties?.assetType === "algorithm" && c.cryptoProperties.algorithmProperties.nistQuantumSecurityLevel === 0).length;
   console.error(`cbom: ${n} cryptographic assets, ${bom.metadata.properties[2].value} algorithms (${zero} at quantum level 0)`);
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 }
