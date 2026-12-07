@@ -6,6 +6,12 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.15.0](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.14.0...v1.15.0) (2026-12-07)
+
+### :sparkles: Features
+
+* bom-view renders the BOMs as the tables a governance page carries
+
 ## [1.14.0](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.13.1...v1.14.0) (2026-12-07)
 
 ### :sparkles: Features
