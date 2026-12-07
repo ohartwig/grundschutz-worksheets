@@ -1,0 +1,12 @@
+{
+ "timestamp": "2026-12-06T03:00:00Z", "check": "fixture-policy", "errors": 1,
+ "verdicts": [
+  { "bom-ref": "crypto/protocol/tls/www.example.org", "satisfied": true, "exception": false, "judged": true },
+  { "bom-ref": "crypto/protocol/tls12/www.example.org", "satisfied": true, "exception": false, "judged": true },
+  { "bom-ref": "crypto/certificate/cert/www.example.org", "satisfied": true, "exception": false, "judged": true },
+  { "bom-ref": "crypto/certificate/cert/legacy.example.org", "satisfied": true, "exception": true, "judged": true },
+  { "bom-ref": "crypto/key/kms/1234abcd", "satisfied": true, "exception": false, "judged": true },
+  { "bom-ref": "crypto/key/kms/5678efgh", "satisfied": true, "exception": false, "judged": true },
+  { "bom-ref": "crypto/key/jwks/issuer/kid-1", "satisfied": false, "exception": false, "judged": true }
+ ]
+}

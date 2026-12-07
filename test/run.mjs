@@ -1460,4 +1460,77 @@ for (const [file, want] of cases) {
     console.log(`${ok ? "ok  " : "FAIL"} cbom-image: ${name}${ok ? "" : ": " + a.stderr + gen.stderr + v.stdout + oddRun.stderr}`);
   }
 }
+// bom-view.mjs: the BOMs as the tables a governance page carries -- models
+// with what was served, cryptography per domain, the inventory of AI systems.
+{
+  const { writeFileSync, readFileSync, mkdirSync } = await import("node:fs");
+  mkdirSync(".schema-cache", { recursive: true });
+  const ai = spawnSync(process.execPath, ["aibom.mjs", "test/fixtures/aibom/workload.json"], { encoding: "utf8" });
+  writeFileSync(".schema-cache/bv-aibom.json", ai.stdout);
+  const cb = spawnSync(process.execPath, ["cbom.mjs", "test/fixtures/cbom/observations.json"], { encoding: "utf8" });
+  writeFileSync(".schema-cache/bv-cbom.json", cb.stdout);
+  const view = (...a) => spawnSync(process.execPath, ["bom-view.mjs", ...a], { encoding: "utf8" });
+  const json = (r) => (r.status === 0 ? JSON.parse(r.stdout) : { rows: [] });
+  const served = "test/fixtures/bom-view/served.json";
+  const m = json(view("models", ".schema-cache/bv-aibom.json", "--served", served));
+  const row = (model, wl = "lead-agent") => m.rows.find((r) => r.model === model && r.workload === wl);
+  const large = row("eu.vendor.large-4-6"), small = row("vendor.small-2-v1:0");
+  const unknown = row("vendor.unknown-1"), trial = m.rows.find((r) => r.model === "global.vendor.trial-1");
+  // The same rows with other call counts and times: same digest; a changed approval: another.
+  const sv = JSON.parse(readFileSync(served, "utf8"));
+  sv.served[0].calls = 70; sv.served[0].last = "2026-12-06T02:00:00Z";
+  writeFileSync(".schema-cache/bv-served-more.json", JSON.stringify(sv));
+  const more = json(view("models", ".schema-cache/bv-aibom.json", "--served", ".schema-cache/bv-served-more.json"));
+  const bom = JSON.parse(ai.stdout || "{}");
+  for (const c of bom.components ?? []) for (const p of c.properties ?? []) if (p.name === "grundschutz-worksheets:approval") p.value = "withdrawn";
+  writeFileSync(".schema-cache/bv-aibom-withdrawn.json", JSON.stringify(bom));
+  const withdrawn = json(view("models", ".schema-cache/bv-aibom-withdrawn.json", "--served", served));
+  writeFileSync(".schema-cache/bv-served-unread.json", JSON.stringify({ ...sv, served: null }));
+  const unread = json(view("models", ".schema-cache/bv-aibom.json", "--served", ".schema-cache/bv-served-unread.json"));
+  const md = view("models", ".schema-cache/bv-aibom.json", "--served", served, "--markdown").stdout;
+  const c = json(view("crypto", ".schema-cache/bv-cbom.json", "--domains", "test/fixtures/bom-view/domains.json", "--verdicts", "test/fixtures/bom-view/verdicts.json"));
+  const dom = (n) => c.rows.find((r) => r.domain === n);
+  const cmd = view("crypto", ".schema-cache/bv-cbom.json", "--domains", "test/fixtures/bom-view/domains.json", "--verdicts", "test/fixtures/bom-view/verdicts.json", "--markdown").stdout;
+  const inv = json(view("inventory", ".schema-cache/bv-aibom.json"));
+  const notBom = view("models", "test/fixtures/bom-view/served.json");
+  for (const [name, ok] of [
+    ["models: one row per declared model, calls summed over the workload's callers",
+      large?.declared && large.calls === 10 && large.first === "2026-12-04T09:00:00Z" && large.last === "2026-12-06T01:00:00Z"],
+    ["models: the approval is copied from the AI-BOM, never derived", large?.approval === "approved" && small?.approval === "approved-with-conditions"],
+    ["models: pinned shows the version, unpinned the recorded exception",
+      small?.pinned === "v1:0" && large?.pinned === false && /no versioned ID/.test(large?.pinningException ?? "")],
+    ["models: a declared model without a call in the window is flagged", small?.calls === 0 && small.flags.includes("no call in the window")],
+    ["models: a served model the workload's BOM does not declare is a row of its own, flagged, without an approval",
+      unknown && !unknown.declared && unknown.approval === null && /does not declare it/.test(unknown.flags[0])],
+    ["models: a caller of no workload keeps its identity and the approval the observation brought, flagged both ways",
+      trial?.caller === "user/admin" && trial.approval === "rejected" && trial.flags.some((f) => /no AI workload/.test(f)) && trial.flags.some((f) => /not approved/.test(f))],
+    ["models: other counts and times leave the digest alone, another approval changes it",
+      m.digest === more.digest && m.digest !== withdrawn.digest && withdrawn.rows.every((r) => !r.declared || r.flags.some((f) => /not approved .*withdrawn/.test(f)))],
+    ["models: an unread log claims no calls", unread.rows.every((r) => r.calls === null) && unread.notes.some((n) => /not read/.test(n))],
+    ["models: the Markdown table has one row per model and escapes nothing into a new column",
+      md.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Workload")).length === m.rows.length
+      && md.split("\n").filter((l) => l.startsWith("|")).every((l) => l.split(/(?<!\\)\|/).length === 11)],
+    ["crypto: every asset in a domain, a certificate's public key with the certificate, an unreferenced algorithm under Other",
+      dom("TLS")?.observed === 2 && dom("Certificates")?.observed === 2 && dom("Token keys")?.observed === 1
+      && dom("Signing keys")?.observed === 1 && dom("Data keys")?.observed === 1 && dom("Other")?.parameters[0].label === "ML-KEM-1024"
+      && dom("Declared")?.declared === 4 && c.rows.at(-1).domain === "Other"],
+    ["crypto: parameters, suites and groups per domain",
+      JSON.stringify(dom("Certificates")?.parameters) === JSON.stringify([{ label: "ECDSA-P384 key, signed ECDSA-SHA384", count: 1 }, { label: "RSA-2048 key, signed RSA-SHA256", count: 1 }])
+      && dom("TLS")?.groups.includes("X25519MLKEM768") && dom("TLS")?.cipherSuites.includes("TLS_AES_256_GCM_SHA384")],
+    ["crypto: below the floor and documented exceptions counted apart, declared assets not judged",
+      dom("Token keys")?.belowFloor === 1 && dom("Signing keys")?.belowFloor === 0 && dom("Certificates")?.belowFloor === 0 && dom("Certificates")?.exceptions === 1
+      && dom("Declared")?.notJudged === 4 && c.notes.some((n) => /1 observation/.test(n))],
+    ["crypto: the lowest quantum level of a domain", dom("Data keys")?.lowestQuantumLevel === 5 && dom("Certificates")?.lowestQuantumLevel === 0],
+    ["crypto: Markdown carries no location of any asset", !/example\.org|aws-kms|config\//.test(cmd) && /\| Token keys \|/.test(cmd)],
+    ["inventory: workload, use case, models with roles, inference, tools, data classes",
+      inv.rows[0]?.useCase === "UC-9" && inv.rows[0].models.length === 2 && inv.rows[0].tools.includes("CRM MCP server")
+      && inv.rows[0].dataClasses.length === 2 && inv.rows[0].inference[0].includes("eu-north-1")],
+    ["deterministic: the same inputs give the same bytes",
+      view("models", ".schema-cache/bv-aibom.json", "--served", served).stdout === view("models", ".schema-cache/bv-aibom.json", "--served", served).stdout],
+    ["a file that is not a CycloneDX BOM is refused", notBom.status === 1 && /not a CycloneDX document/.test(notBom.stderr)],
+  ]) {
+    failed += !ok;
+    console.log(`${ok ? "ok  " : "FAIL"} bom-view: ${name}`);
+  }
+}
 process.exit(failed ? 1 : 0);
