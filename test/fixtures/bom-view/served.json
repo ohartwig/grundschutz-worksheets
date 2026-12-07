@@ -1,0 +1,15 @@
+{
+ "timestamp": "2026-12-06T03:00:00Z",
+ "window": { "start": "2026-12-04T03:00:00Z", "end": "2026-12-06T03:00:00Z" },
+ "served": [
+  { "workload": "lead-agent", "caller": "role/lead-agent", "model": "eu.vendor.large-4-6",
+    "calls": 7, "first": "2026-12-05T10:00:00Z", "last": "2026-12-05T11:00:00Z" },
+  { "workload": "lead-agent", "caller": "role/lead-agent-batch", "model": "eu.vendor.large-4-6",
+    "calls": 3, "first": "2026-12-04T09:00:00Z", "last": "2026-12-06T01:00:00Z" },
+  { "workload": "lead-agent", "caller": "role/lead-agent", "model": "vendor.unknown-1",
+    "calls": 2, "first": "2026-12-05T12:00:00Z", "last": "2026-12-05T12:30:00Z" },
+  { "workload": null, "caller": "user/admin", "model": "global.vendor.trial-1",
+    "calls": 5, "first": "2026-12-05T08:00:00Z", "last": "2026-12-05T09:00:00Z",
+    "approval": { "status": "rejected", "source": "governance/providers.md" } }
+ ]
+}

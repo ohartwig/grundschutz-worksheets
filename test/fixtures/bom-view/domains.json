@@ -1,0 +1,10 @@
+{
+ "domains": [
+  { "name": "TLS", "match": "^crypto/protocol/tls" },
+  { "name": "Certificates", "match": "^crypto/certificate/" },
+  { "name": "Token keys", "match": "^crypto/key/jwks/" },
+  { "name": "Signing keys", "match": "^crypto/key/", "material": "private-key" },
+  { "name": "Data keys", "match": "^crypto/key/kms/", "material": "secret-key" },
+  { "name": "Declared", "match": "^crypto/declared/" }
+ ]
+}

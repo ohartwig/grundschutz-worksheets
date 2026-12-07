@@ -710,6 +710,40 @@ node aibom.mjs workload.json --inventory > ai-inventory.json   # for ssp.mjs
   finding such a check exists for.
 - **Validated** against the CycloneDX 1.6 schema by `validate.mjs`, as the CBOM.
 
+## The BOMs as tables: bom-view
+
+A governance page that lists models or keys by hand drifts away from the
+BOMs. `bom-view.mjs` renders the part of such a page that can be read off
+them, as JSON or as a Markdown table, so the page can carry it as a generated
+block:
+
+```bash
+node bom-view.mjs models aibom-*.json --served served.json --markdown
+node bom-view.mjs crypto cbom.json --domains domains.json --verdicts verdicts.json --markdown
+node bom-view.mjs inventory aibom-*.json --markdown
+```
+
+- **models**: one row per model a workload declares, with pinning and the
+  approval the AI-BOM read from the governance records -- copied, never
+  derived. With `--served` (what the provider served, per caller and model;
+  the header of `bom-view.mjs` describes the form) each row gets its calls,
+  first and last call in the window, and a model served that no BOM declares
+  becomes a row of its own. Disagreements are flags on the row: served but not
+  declared, not approved, no call in the window. Nothing is resolved in either
+  direction.
+- **crypto**: the CBOM's assets per domain (`--domains`: a regular expression
+  on the `bom-ref`, first match wins, the rest under "Other"), with the
+  algorithms and parameters observed and the lowest NIST quantum level. With
+  `--verdicts` (a policy check's verdict per `bom-ref`) the number below the
+  floor, documented exceptions counted apart. Counts only: no location of any
+  asset reaches the table.
+- **inventory**: per AI workload, the use case, models and roles, inference
+  service, tools and data classes.
+
+Every view carries a `digest` over its rows without call counts and times:
+two runs that saw the same things have the same digest, so whoever writes the
+block can skip a night that changed nothing but numbers.
+
 ## How the claims are checked: an assessment plan
 
 OSCAL's chain has four links: the security plan says how the system
