@@ -1419,6 +1419,29 @@ for (const [file, want] of cases) {
   for (const c of odd.components) if (c.name === "SHA256-RSA") c.name = "GOST-R3410";
   writeFileSync(".schema-cache/cbom-image-odd.json", JSON.stringify(odd));
   const oddRun = spawnSync(process.execPath, ["cbom-image.mjs", "--theia", ".schema-cache/cbom-image-odd.json", "--subject", subject], { encoding: "utf8" });
+  // CBOMkit-theia 1.3.0 writes CycloneDX 1.7: a certificate lists its key and
+  // signature algorithm in relatedCryptographicAssets, and the algorithms have
+  // new names. The same scan in that form must give the same CBOM. Before
+  // this was read, every certificate of every image was refused with "no
+  // public key value from the scanner".
+  const v17 = JSON.parse(readFileSync("test/fixtures/cbom-image/theia.json", "utf8"));
+  v17.specVersion = "1.7";
+  const renamed = { "SHA256-RSA": "RSA-PKCS1-1.5-SHA-256", "ECDSA-SHA256": "ECDSA-SHA-256" };
+  for (const c of v17.components) {
+    if (renamed[c.name]) c.name = renamed[c.name];
+    const cp = c.cryptoProperties?.certificateProperties;
+    if (!cp) continue;
+    cp.relatedCryptographicAssets = [{ ref: cp.signatureAlgorithmRef, type: "algorithm" }, { ref: cp.subjectPublicKeyRef, type: "publicKey" }];
+    delete cp.signatureAlgorithmRef;
+    delete cp.subjectPublicKeyRef;
+  }
+  writeFileSync(".schema-cache/cbom-image-theia-1.7.json", JSON.stringify(v17));
+  const run17 = spawnSync(process.execPath, ["cbom-image.mjs", "--theia", ".schema-cache/cbom-image-theia-1.7.json", "--subject", subject,
+    "--timestamp", "2026-12-07T06:00:00Z", "--sbom", "test/fixtures/cbom-image/sbom.json", "--files", dir], { encoding: "utf8" });
+  writeFileSync(".schema-cache/cbom-image-obs-1.7.json", run17.stdout);
+  const gen17 = spawnSync(process.execPath, ["cbom.mjs", ".schema-cache/cbom-image-obs-1.7.json"], { encoding: "utf8" });
+  const { signatureSpec } = await import("../cbom-image.mjs");
+  const spec = (n) => { try { return JSON.stringify(signatureSpec(n)); } catch { return "refused"; } };
   // cbom.mjs: only a key may leave its algorithm out, and only saying why.
   writeFileSync(".schema-cache/cbom-image-noalg.json", JSON.stringify({ timestamp: "2026-12-07T06:00:00Z",
     assets: [{ id: "k", type: "key", evidence: "observed", location: "/k", keyType: "private-key", algorithm: null }] }));
@@ -1451,13 +1474,23 @@ for (const [file, want] of cases) {
       && bom.components.some((c) => c.type === "library" && c.purl === "pkg:golang/stdlib@1.25.4"
         && c.properties.some((p) => p.name === "grundschutz-worksheets:crypto-library" && p.value === "go-stdlib")
         && c.evidence.occurrences[0].location === "/usr/bin/app")],
+    ["CycloneDX 1.7 from CBOMkit-theia 1.3.0: the same certificates, the same CBOM",
+      v17.components.some((c) => c.cryptoProperties?.certificateProperties?.relatedCryptographicAssets)
+      && run17.status === 0 && gen17.status === 0 && gen17.stdout === gen.stdout],
+    ["the scanner's signature names before and after 1.3.0",
+      spec("RSA-PKCS1-1.5-SHA-384") === JSON.stringify({ name: "RSA", hash: "SHA-384" })
+      && spec("RSA-PKCS1-1.5-SHA-1") === JSON.stringify({ name: "RSA", hash: "SHA-1" })
+      && spec("ECDSA-SHA-512") === JSON.stringify({ name: "ECDSA", hash: "SHA-512" })
+      && spec("RSASSA-PSS-SHA-256") === JSON.stringify({ name: "RSA", hash: "SHA-256", scheme: "PSS" })
+      && spec("SHA384-RSA") === JSON.stringify({ name: "RSA", hash: "SHA384" })
+      && spec("RSA-PKCS1-2.0-SHA-256") === "refused"],
     ["an unknown signature algorithm is refused", oddRun.status === 1 && /unknown signature algorithm GOST-R3410/.test(oddRun.stderr)],
     ["cbom.mjs: a key without algorithm and without a reason is refused", noalg.status === 1 && /unreadable/.test(noalg.stderr)],
     ["cbom.mjs: DSA has the strength of its modulus", algorithm({ name: "DSA", size: 2048 }).props.classicalSecurityLevel === 112
       && algorithm({ name: "DSA", size: 2048 }).props.nistQuantumSecurityLevel === 0],
   ]) {
     failed += !ok;
-    console.log(`${ok ? "ok  " : "FAIL"} cbom-image: ${name}${ok ? "" : ": " + a.stderr + gen.stderr + v.stdout + oddRun.stderr}`);
+    console.log(`${ok ? "ok  " : "FAIL"} cbom-image: ${name}${ok ? "" : ": " + a.stderr + gen.stderr + v.stdout + oddRun.stderr + run17.stderr}`);
   }
 }
 // bom-view.mjs: the BOMs as the tables a governance page carries -- models

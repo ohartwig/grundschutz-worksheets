@@ -10,7 +10,7 @@
 //   node cbom.mjs observations.json > cbom.json && node validate.mjs cbom.json
 //
 // Inputs
-//   --theia  the CycloneDX 1.6 document of CBOMkit-theia (`cbomkit-theia dir
+//   --theia  the CycloneDX 1.6 or 1.7 document of CBOMkit-theia (`cbomkit-theia dir
 //            <rootfs>` or `image <ref>`): certificates with their public keys,
 //            and the private-key hits of its secrets plugin.
 //   --sbom   optional: a CycloneDX SBOM of the same image (syft, trivy). Its
@@ -133,12 +133,20 @@ function keySpec(type, d = {}) {
 }
 
 // The scanner's name for a certificate signature -> an algorithm spec.
+// The scanner's names for them changed with CBOMkit-theia 1.3.0 (CycloneDX
+// 1.7): `SHA256-RSA` became `RSA-PKCS1-1.5-SHA-256`, `ECDSA-SHA256` became
+// `ECDSA-SHA-256`. Both spellings mean the same scheme and give the same spec;
+// cbom.mjs reads `SHA256` and `SHA-256` alike. Anything else is still refused.
 export function signatureSpec(name) {
   let m = String(name).match(/^(SHA\d*|MD5|MD2)-RSA(PSS)?$/i);
   if (m) return { name: "RSA", hash: m[1], ...(m[2] && { scheme: "PSS" }) };
-  m = String(name).match(/^ECDSA-(SHA\d+)$/i);
+  m = String(name).match(/^RSA-PKCS1-1\.5-(SHA-?\d+|MD5|MD2)$/i);
+  if (m) return { name: "RSA", hash: m[1] };
+  m = String(name).match(/^RSA(?:SSA)?-PSS-(SHA-?\d+)$/i);
+  if (m) return { name: "RSA", hash: m[1], scheme: "PSS" };
+  m = String(name).match(/^ECDSA-(SHA-?\d+)$/i);
   if (m) return { name: "ECDSA", hash: m[1] };
-  m = String(name).match(/^DSA-(SHA\d+)$/i);
+  m = String(name).match(/^DSA-(SHA-?\d+)$/i);
   if (m) return { name: "DSA", hash: m[1] };
   if (/^(Ed25519|Ed448)$/i.test(name)) return { name: "EdDSA", curve: name };
   m = String(name).match(/^ML-DSA-(44|65|87)$/i);
@@ -217,6 +225,21 @@ export function privateKeysIn(text) {
   return out;
 }
 
+// A certificate's public key and signature algorithm, as references to other
+// components. CycloneDX 1.6 has a field for each (subjectPublicKeyRef,
+// signatureAlgorithmRef); 1.7 lists them in relatedCryptographicAssets with a
+// type, and CBOMkit-theia writes 1.7 from 1.3.0 on (`publicKey`, `algorithm`).
+// Both are read: the scanner image is moved by a bot, and the form it writes
+// is not ours to choose.
+export function certificateRefs(cp) {
+  const related = Array.isArray(cp.relatedCryptographicAssets) ? cp.relatedCryptographicAssets : [];
+  const of = (...types) => related.find((r) => types.includes(r?.type))?.ref;
+  return {
+    publicKey: cp.subjectPublicKeyRef ?? of("publicKey", "public-key"),
+    signature: cp.signatureAlgorithmRef ?? of("signatureAlgorithm", "signature-algorithm", "algorithm"),
+  };
+}
+
 // --- The observations. -------------------------------------------------------
 export function observations({ theia, sbom, filesDir, subject, timestamp, trustStores = [] }) {
   const log = [];
@@ -233,8 +256,9 @@ export function observations({ theia, sbom, filesDir, subject, timestamp, trustS
   for (const c of comps) {
     const cp = c.cryptoProperties?.certificateProperties;
     if (c.cryptoProperties?.assetType !== "certificate" || !cp) continue;
-    const keyComp = byRef.get(cp.subjectPublicKeyRef);
-    const sigComp = byRef.get(cp.signatureAlgorithmRef);
+    const refs = certificateRefs(cp);
+    const keyComp = byRef.get(refs.publicKey);
+    const sigComp = byRef.get(refs.signature);
     const spki = keyComp?.cryptoProperties?.relatedCryptoMaterialProperties?.value;
     if (keyComp) certKeys.add(keyComp["bom-ref"]);
     const name = cp.subjectName || c.name;
