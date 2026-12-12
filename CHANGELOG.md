@@ -6,6 +6,16 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.15.9](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.8...v1.15.9) (2026-12-12)
+
+### :bug: Fixes
+
+* **cbom-image:** read CycloneDX 1.7 from CBOMkit-theia 1.3.0
+
+### :repeat: Continuous Integrations
+
+* **deps:** update registry.ole-hartwig.eu/devops/images/python:3.14 docker digest to d00846a
+
 ## [1.15.8](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.7...v1.15.8) (2026-12-11)
 
 ### :repeat: Chores
