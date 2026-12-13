@@ -6,6 +6,16 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.15.11](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.10...v1.15.11) (2026-12-13)
+
+### :repeat: Continuous Integrations
+
+* **deps:** update registry.ole-hartwig.eu/devops/images/python:3.14 docker digest to a711e3f
+
+### :repeat: Chores
+
+* **deps:** update dependency registry.ole-hartwig.eu/devops/images/franken-php/ci to v3.4.67
+
 ## [1.15.10](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.9...v1.15.10) (2026-12-13)
 
 ### :repeat: Chores
