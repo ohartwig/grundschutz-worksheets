@@ -6,6 +6,12 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.15.26](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.25...v1.15.26) (2026-12-23)
+
+### :repeat: Chores
+
+* **deps:** mark the BSI catalogue bump as blocked
+
 ## [1.15.25](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.24...v1.15.25) (2026-12-22)
 
 ### :repeat: Continuous Integrations
