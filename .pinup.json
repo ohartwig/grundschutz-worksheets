@@ -1,7 +1,7 @@
 {
   "packageRules": [
     {
-      "description": "Waits for the same bump in development/gitlab-profile, where the profile has to be migrated to the renumbered catalogue first. BLOCKED marks it as waiting on purpose; a label set by hand is removed by the bot's next run. Remove this rule with the migration.",
+      "description": "Waits for the same bump in the handbook, where the profile has to be migrated to the renumbered catalogue first. BLOCKED marks it as waiting on purpose; a label set by hand is removed by the bot's next run. Remove this rule with the migration.",
       "matchDepNames": [
         "BSI-Bund/Stand-der-Technik-Bibliothek"
       ],
