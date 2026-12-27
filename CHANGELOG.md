@@ -6,6 +6,12 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.15.34](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.33...v1.15.34) (2026-12-27)
+
+### :repeat: Chores
+
+* **deps:** refresh lock file (transitive deps, e.g. guzzle)
+
 ## [1.15.33](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.32...v1.15.33) (2026-12-27)
 
 ### :repeat: Chores
