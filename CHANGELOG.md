@@ -6,6 +6,12 @@ tagged `vX.Y.Z` and written here by the release tool from the commit messages;
 **breaking**: what can change an existing call or a spreadsheet built on the
 output.
 
+## [1.15.42](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.41...v1.15.42) (2027-01-02)
+
+### :repeat: Chores
+
+* **deps:** update dependency registry.ole-hartwig.eu/devops/images/franken-php/ci to v3.5.38
+
 ## [1.15.41](https://github.com/ohartwig/grundschutz-worksheets/compare/v1.15.40...v1.15.41) (2027-01-01)
 
 ### :repeat: Continuous Integrations
